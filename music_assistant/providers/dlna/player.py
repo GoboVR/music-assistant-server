@@ -131,6 +131,13 @@ class DLNAPlayer(PlayerProtocol):
         return self.device is not None and self.device.can_seek_rel_time
 
     @property
+    def requires_complete_files(self) -> bool:
+        """Return whether the renderer needs every file to reach the length it declared."""
+        # Sonos and LinkPlay renderers take a file that ends early as the end of the track and
+        # play on gapless. Others can take it as an error: AirScreen then plays the track again
+        return not (self._is_sonos() or self._runs_linkplay_firmware())
+
+    @property
     def default_playback_quality(self) -> PlaybackQuality:
         """Return the playback quality level to use when the user picked none."""
         return PlaybackQuality.LOSSLESS_UNCOMPRESSED
@@ -702,6 +709,10 @@ class DLNAPlayer(PlayerProtocol):
         # WiiM and most other LinkPlay based devices report "Linkplay Technology Inc."
         return "linkplay" in manufacturer or "audio pro" in manufacturer
 
+    def _is_sonos(self) -> bool:
+        """Check if the renderer is a Sonos speaker."""
+        return self.device is not None and "sonos" in (self.device.manufacturer or "").lower()
+
     async def _is_sonos_passive_speaker(self) -> bool:
         """
         Check if this is a Sonos passive stereo pair speaker.
@@ -710,11 +721,7 @@ class DLNAPlayer(PlayerProtocol):
         considered passive (passive satellites and speakers with UPnP disabled
         block topology queries). If successful, checks for Invisible="1" attribute.
         """
-        if not self.device:
-            return False
-
-        manufacturer = (self.device.manufacturer or "").lower()
-        if "sonos" not in manufacturer:
+        if not self.device or not self._is_sonos():
             return False
 
         # Extract base UUID (strip "uuid:" prefix and "_MR" suffix)
