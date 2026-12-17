@@ -176,8 +176,10 @@ class PlayerControl(SessionBase):
                 yield start
         finally:
             self.controller.unpublish_signal(signal)
-            await self._restore_player()
-            await asyncio.to_thread(os.remove, path)
+            try:
+                await self._restore_player()
+            finally:
+                await asyncio.to_thread(os.remove, path)
 
     @asynccontextmanager
     async def _while_signal_plays(self) -> AsyncIterator[None]:
