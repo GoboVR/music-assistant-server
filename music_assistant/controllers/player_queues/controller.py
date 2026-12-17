@@ -315,7 +315,7 @@ class PlayerQueuesController(
     _unsub_player_config_updated: Callable[[], None] | None = None
     # whether a player whose queue has no id of its own gets one at its registration; while
     # off, the queue of such a player keeps the player's id and nothing is stored about it
-    _mint_queue_ids: ClassVar[bool] = False
+    _mint_queue_ids: ClassVar[bool] = True
 
     def __init__(self, mass: MusicAssistant) -> None:
         """Initialize core controller."""
