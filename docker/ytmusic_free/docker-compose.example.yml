@@ -1,0 +1,13 @@
+# Example for the home server (jarvis). Swap the official image for the custom one.
+# Replace the port/data path for a throwaway test container.
+services:
+  music-assistant:
+    image: ytmusic-free:2.11.0
+    container_name: music-assistant
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - LOG_LEVEL=info
+    volumes:
+      - /home/jarvis/docker/music-assistant/data:/data
+      - /DATA/Media/Music:/media:ro

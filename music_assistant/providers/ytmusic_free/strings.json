@@ -1,0 +1,23 @@
+{
+  "config_entries": {
+    "lyrics_enabled": {
+      "label": "Fetch lyrics",
+      "description": "Fetch synced and plain lyrics from LRCLIB, SimpMusic, YouTube Music and Better Lyrics. Results are cached on disk."
+    },
+    "auto_update_ytdlp": {
+      "label": "Update yt-dlp automatically",
+      "description": "Check weekly for a new yt-dlp release and update it safely in the background. The old binary is kept as a backup."
+    },
+    "stream_quality": {
+      "label": "Stream quality",
+      "description": "Best picks the highest-bitrate audio stream. Prefer M4A picks the best M4A/AAC stream for wider player compatibility.",
+      "options": {
+        "best": "Best available audio",
+        "m4a": "Prefer M4A/AAC"
+      }
+    }
+  },
+  "manifest": {
+    "description": "Anonymous YouTube Music streaming with synced lyrics, powered by yt-dlp and Deno. No account or PO token server needed."
+  }
+}
