@@ -1,0 +1,42 @@
+# Hearth / compose example for jarvis that keeps the official Music Assistant image,
+# so Hearth can update Music Assistant normally.
+#
+# Prepare /home/jarvis/docker/music-assistant/ytmusic_free_overlay with:
+#   provider/          copy of music_assistant/providers/ytmusic_free
+#   entrypoint.sh      from docker/ytmusic_free/overlay/
+#   patch_core.py      from docker/ytmusic_free/overlay/
+#   ensure_ytdlp.sh    from docker/ytmusic_free/overlay/
+#   bin/yt-dlp         yt-dlp binary (copied from the custom image or downloaded)
+#
+# Apply with Hearth:
+#   hearth app apply music-assistant -f this-file.yml --dry-run --json
+#   hearth app apply music-assistant -f this-file.yml --yes --json
+services:
+  music-assistant:
+    image: ghcr.io/music-assistant/server:latest
+    container_name: music-assistant
+    restart: unless-stopped
+    network_mode: host
+    entrypoint:
+      - /usr/bin/tini
+      - -s
+      - --
+      - /opt/ytmusic-free/entrypoint.sh
+      - --data-dir
+      - /data
+      - --cache-dir
+      - /data/.cache
+    environment:
+      - LOG_LEVEL=info
+    volumes:
+      - /home/jarvis/docker/music-assistant/data:/data
+      - /DATA/Media/Music:/media:ro
+      - /home/jarvis/docker/music-assistant/ytmusic_free_overlay:/opt/ytmusic-free:ro
+x-hearth:
+  title: Music Assistant
+  icon: https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/music-assistant.svg
+  web:
+    port: '8095'
+    path: /
+    scheme: http
+    service: music-assistant

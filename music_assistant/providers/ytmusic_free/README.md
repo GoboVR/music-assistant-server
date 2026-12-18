@@ -30,11 +30,28 @@ metadata use anonymous public YouTube Music pages through `ytmusicapi`.
 
 ## Install
 
-### Docker (recommended)
+### Hearth overlay on the official image (recommended, updates with Music Assistant)
+
+This is how the provider is set up on the home server. It keeps the official
+`ghcr.io/music-assistant/server:latest` image, so Hearth can update Music Assistant
+normally. At container start a small entrypoint installs the provider and applies the
+three core patches; `patch_core.py` is best-effort and logs a warning if a newer Music
+Assistant changes those code patterns, so Music Assistant still starts.
+
+Copy `docker/ytmusic_free/overlay/entrypoint.sh`, `patch_core.py` and
+`ensure_ytdlp.sh` plus a copy of this provider folder (`provider/`) and a working
+`bin/yt-dlp` into `/home/jarvis/docker/music-assistant/ytmusic_free_overlay/`, then
+use `docker/ytmusic_free/hearth-overlay-compose.example.yml` with
+`hearth app apply music-assistant -f ...`. Hearth keeps the image reference on the
+official `:latest` tag, shows normal updates, and recreates the container with the
+same overlay when it updates.
+
+### Custom Docker image (pinned base)
 
 The custom image is based on `ghcr.io/music-assistant/server:2.11.0`, adds the
 provider, bundles yt-dlp (latest release) and copies Deno from the base image (ffmpeg
-is already present in the base image).
+is already present in the base image). Because it is pinned to 2.11.0 and is a local
+image, Hearth will not offer Music Assistant updates for it.
 
 Build from the repository root:
 
@@ -63,7 +80,8 @@ The image overlays three small core changes from this fork on the 2.11.0 code ba
 (`constants.py`, `helpers/uri.py`, `controllers/music/controller.py`) so that pasted
 YouTube Music links in Music Assistant search resolve to `ytmusic_free` (the stock
 search path strips `/` from the query). Keep the base image pinned to 2.11.0 when
-using this overlay.
+building the custom image. The Hearth overlay applies the same changes at container
+start, so it can follow newer Music Assistant images.
 
 Inside the container the bundled binaries are in `/app/ytmusic_free/bin`. At provider
 startup they are copied to the writable data directory `<data>/ytmusic_free/bin` so

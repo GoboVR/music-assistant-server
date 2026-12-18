@@ -10,8 +10,8 @@ Commits: `2ce3f31` (provider), `9eb9980` (streaming/lyrics/URL hardening), plus 
 - No account, login, cookie, username, API key or PO token server. Search/metadata use anonymous public YouTube Music through `ytmusicapi`; audio uses `yt-dlp` + Deno.
 - Synced and plain lyrics with fallback chain **LRCLIB → SimpMusic → YouTube Music lyrics → Better Lyrics**, strict title/artist/duration matching and an on-disk cache (30 days found, 7 days not found).
 - Custom Dockerfile at `docker/ytmusic_free/Dockerfile`, example compose file at `docker/ytmusic_free/docker-compose.example.yml`, provider README at `music_assistant/providers/ytmusic_free/README.md`.
-- Docker image built on **DELL**: `ytmusic-free:2.11.0` (based on `ghcr.io/music-assistant/server:2.11.0`, built from the source at commit `9eb9980`; image ID `a031305a628f`). It is still on DELL and was not copied to or run on jarvis.
-- Live Music Assistant on jarvis was **not** touched, restarted or reconfigured.
+- Docker image built on **DELL**: `ytmusic-free:2.11.0` (based on `ghcr.io/music-assistant/server:2.11.0`, built from the source at commit `9eb9980`; image ID `a031305a628f`). It is still on DELL.
+- **Updated deployment (2026-12-18):** live Music Assistant on jarvis now runs the official `ghcr.io/music-assistant/server:latest` image with the ytmusic_free startup overlay, applied through Hearth (revision 3). This keeps Hearth's normal Music Assistant update checks and updates working. The provider still must be added once in the Music Assistant UI. See "Live Hearth deployment" below.
 
 ## Verified on the throwaway container on DELL
 
@@ -48,9 +48,20 @@ Not fully exercised / known gaps:
 - No personal library, likes, uploads, history or private playlists.
 - Three small core fork changes are needed because stock Music Assistant 2.11.0 strips `/` from pasted links and rejects `OLAK5uy_` album IDs: `constants.py` (`ytmusic` in shareable URL providers), `helpers/uri.py` (`OLAK5uy_` valid), `controllers/music/controller.py` (candidate domains `ytmusic_free`, `ytmusic`). The Dockerfile overlays these on the 2.11.0 base; the base image is pinned to 2.11.0.
 
-## How to deploy on jarvis (live Music Assistant)
+## Live Hearth deployment (done)
 
-The image is already built on DELL as `ytmusic-free:2.11.0`. Nothing below has been run on jarvis yet.
+On jarvis, `/home/jarvis/docker/music-assistant/ytmusic_free_overlay/` holds the provider, the three overlay scripts and a bundled `yt-dlp` binary. The Hearth compose entrypoint mounts that folder at `/opt/ytmusic-free:ro`, installs the provider and applies the three core patches at every container start, then starts Music Assistant through its normal entrypoint. The image line stays `ghcr.io/music-assistant/server:latest`.
+
+- Hearth check after rollout: `hearth app info music-assistant --json` shows the official image, version 2.11.0, no registry error.
+- Startup log showed the provider installed, all three core patches applied, and yt-dlp seeded into `/data/ytmusic_free/bin/yt-dlp`.
+- Hearth revision 3 is the change; rollback with `hearth app revert music-assistant 2`.
+- Hearth updates work normally: `hearth app update music-assistant --check --json`, then `hearth app update music-assistant --yes`. After an update the overlay runs again at container start. If a future Music Assistant changes the patched core code, `patch_core.py` logs a warning and skips that patch; the server still starts and the provider still works, but pasted-link search may need a patch update.
+- Add the provider once in the Music Assistant UI: **Settings → Providers → Add Provider → YT Music Free** (no fields needed).
+- The overlay scripts live in the fork at `docker/ytmusic_free/overlay/`, with an example compose file at `docker/ytmusic_free/hearth-overlay-compose.example.yml`.
+
+## Original custom-image deploy plan (not used for live, kept for reference)
+
+The image is already built on DELL as `ytmusic-free:2.11.0`. This custom-image path was tested on DELL but was not used on jarvis, because a local image pinned to 2.11.0 stops Hearth update checks; the Hearth overlay above keeps updates.
 
 1. Copy the image from DELL to jarvis's local Docker and load it:
 
