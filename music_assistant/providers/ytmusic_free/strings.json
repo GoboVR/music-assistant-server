@@ -10,7 +10,7 @@
     },
     "stream_quality": {
       "label": "Stream quality",
-      "description": "Best picks the highest-bitrate audio stream. Prefer M4A picks the best M4A/AAC stream for wider player compatibility.",
+      "description": "Best picks the highest-bitrate audio stream, preferring M4A/AAC when available (same bitrate as the best Opus stream and wider player compatibility). Prefer M4A/AAC restricts the first choice to M4A.",
       "options": {
         "best": "Best available audio",
         "m4a": "Prefer M4A/AAC"

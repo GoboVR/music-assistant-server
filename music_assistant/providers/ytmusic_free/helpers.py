@@ -1,4 +1,5 @@
-"""Anonymous helper wrappers around ytmusicapi and a small iTunes artwork lookup.
+"""
+Anonymous helper wrappers around ytmusicapi and a small iTunes artwork lookup.
 
 The YouTube Music web client works without any account.  These helpers only use
 public, signed-out endpoints so the provider never asks for a login, a cookie or
@@ -16,6 +17,7 @@ from functools import cache
 from typing import Any, Literal
 
 import ytmusicapi
+from aiohttp import ClientTimeout
 from music_assistant_models.errors import (
     MediaNotFoundError,
     RateLimited,
@@ -94,7 +96,9 @@ class _YTMusicGate:
         except YTMusicServerError as err:
             message = str(err)
             if message.startswith("Server returned HTTP 429"):
-                raise RateLimited("YouTube Music is rate limiting requests", backoff_time=30) from err
+                raise RateLimited(
+                    "YouTube Music is rate limiting requests", backoff_time=30
+                ) from err
             if message.startswith(("Server returned HTTP 400", "Server returned HTTP 404")):
                 raise MediaNotFoundError("YouTube Music rejected the requested item id") from err
             if message.startswith(("Server returned HTTP 5", "Server returned HTTP 503")):
@@ -103,9 +107,7 @@ class _YTMusicGate:
                 ) from err
             raise ResourceTemporarilyUnavailable(message) from err
         except (YTMusicError, RequestException, TimeoutError) as err:
-            raise ResourceTemporarilyUnavailable(
-                f"YouTube Music request failed: {err}"
-            ) from err
+            raise ResourceTemporarilyUnavailable(f"YouTube Music request failed: {err}") from err
         except (KeyError, IndexError) as err:
             raise MediaNotFoundError("YouTube Music returned an unexpected response") from err
 
@@ -129,7 +131,6 @@ async def search(
     query: str,
     ytm_filter: YTMSearchFilter | None = None,
     limit: int = 20,
-    language: str = "en",
 ) -> list[dict[str, Any]]:
     """Search YouTube Music without an account and normalize result fields."""
 
@@ -142,7 +143,9 @@ async def search(
                 if result.get("artists"):
                     first = result["artists"][0]
                     result["id"] = first.get("id") or result.get("browseId")
-                    result["name"] = first.get("name") or result.get("artist") or result.get("title")
+                    result["name"] = (
+                        first.get("name") or result.get("artist") or result.get("title")
+                    )
                     result.pop("artists", None)
                 else:
                     result["id"] = result.pop("browseId", None)
@@ -170,7 +173,7 @@ async def get_artist(prov_artist_id: str, language: str = "en") -> dict[str, Any
             try:
                 channel = ytm.get_user(channelId=prov_artist_id)
                 return {"channelId": prov_artist_id, "name": channel.get("name", "Unknown")}
-            except (KeyError, YTMusicError):
+            except KeyError, YTMusicError:
                 return {"channelId": prov_artist_id, "name": "Unknown"}
 
     return await _run_ytmusic(_get_artist)
@@ -305,7 +308,7 @@ async def get_ytm_lyrics(video_id: str, language: str = "en") -> tuple[str | Non
         ytm = _client(language)
         watch = ytm.get_watch_playlist(videoId=video_id, limit=1)
         browse_id = watch.get("lyrics")
-        if not browse_id:
+        if not isinstance(browse_id, str) or not browse_id:
             return None, None
         timed = ytm.get_lyrics(browse_id, timestamps=True)
         plain: str | None = None
@@ -326,7 +329,7 @@ async def get_ytm_lyrics(video_id: str, language: str = "en") -> tuple[str | Non
                         start = line.get("startTime") or 0
                     try:
                         start_ms = int(float(start))
-                    except (TypeError, ValueError):
+                    except TypeError, ValueError:
                         start_ms = 0
                     rows.append((start_ms, text))
                     plain_lines.append(text)
@@ -343,9 +346,9 @@ async def get_ytm_lyrics(video_id: str, language: str = "en") -> tuple[str | Non
         if not plain:
             plain_result = ytm.get_lyrics(browse_id, timestamps=False)
             if isinstance(plain_result, dict):
-                text = plain_result.get("lyrics")
-                if isinstance(text, str):
-                    plain = text.strip() or None
+                plain_value = plain_result.get("lyrics")
+                if isinstance(plain_value, str):
+                    plain = plain_value.strip() or None
         return plain, lrc
 
     return await _run_ytmusic(_get_lyrics)
@@ -364,8 +367,6 @@ async def find_itunes_artwork(
     ).strip()
     if not term:
         return None
-    from aiohttp import ClientTimeout
-
     try:
         async with session.get(
             ITUNES_SEARCH_URL,

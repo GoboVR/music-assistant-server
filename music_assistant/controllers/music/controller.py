@@ -3543,6 +3543,10 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
             return None
         if media_type not in media_types:
             return SearchResults()
+        candidate_domains: tuple[str, ...] = (provider_instance_id_or_domain,)
+        if provider_instance_id_or_domain == "ytmusic":
+            # Prefer the anonymous ytmusic_free provider, fall back to stock ytmusic
+            candidate_domains = ("ytmusic_free", "ytmusic")
         if search_providers is not None:
             # a scoped search only resolves the URL on the call that targets its service
             matching = next(
@@ -3550,13 +3554,18 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
                     instance_id
                     for instance_id in search_providers
                     if (prov := self.mass.get_provider(instance_id))
-                    and prov.domain == provider_instance_id_or_domain
+                    and prov.domain in candidate_domains
                 ),
                 None,
             )
             if matching is None:
                 return SearchResults()
             provider_instance_id_or_domain = matching
+        else:
+            for domain in candidate_domains:
+                if self.get_provider_instances(domain):
+                    provider_instance_id_or_domain = domain
+                    break
         try:
             item = await self.get_item(
                 media_type=media_type,

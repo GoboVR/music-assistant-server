@@ -1,4 +1,5 @@
-"""yt-dlp + Deno stream resolver with safe weekly self-update.
+"""
+yt-dlp + Deno stream resolver with safe weekly self-update.
 
 The provider ships yt-dlp and Deno inside the custom image, but keeps a writable
 copy under the Music Assistant data directory so the binaries can update without
@@ -31,9 +32,7 @@ from music_assistant_models.errors import (
 )
 
 YTDLP_RELEASE_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
-DENO_RELEASE_URL = (
-    "https://github.com/denoland/deno/releases/latest/download/deno-{target}.zip"
-)
+DENO_RELEASE_URL = "https://github.com/denoland/deno/releases/latest/download/deno-{target}.zip"
 DENO_TARGETS = {
     "x86_64": "x86_64-unknown-linux-gnu",
     "amd64": "x86_64-unknown-linux-gnu",
@@ -127,7 +126,7 @@ class YTDLPManager:
                     )
                     if attempt < 2:
                         await asyncio.sleep(2 * (attempt + 1))
-                except Exception as err:  # noqa: BLE001 - never crash playback path
+                except Exception as err:
                     self.logger.exception("Unexpected yt-dlp error for %s", video_id)
                     raise UnplayableMediaError(f"yt-dlp failed: {err}") from err
                 else:
@@ -184,7 +183,7 @@ class YTDLPManager:
             if self._binary_version_sync(backup, kind):
                 self.logger.warning("Restoring %s from backup %s", kind, backup)
                 shutil.copy2(backup, target)
-                os.chmod(target, 0o755)
+                target.chmod(0o755)
                 current = self._binary_version_sync(target, kind)
         candidates = self._bundled_candidates(kind)
         if current is None:
@@ -193,7 +192,7 @@ class YTDLPManager:
                     continue
                 try:
                     shutil.copy2(candidate, target)
-                    os.chmod(target, 0o755)
+                    target.chmod(0o755)
                     version = self._binary_version_sync(target, kind)
                     if version:
                         self.logger.info("Seeded %s %s from %s", kind, version, candidate)
@@ -216,7 +215,7 @@ class YTDLPManager:
                 try:
                     shutil.copy2(target, backup)
                     shutil.copy2(candidate, target)
-                    os.chmod(target, 0o755)
+                    target.chmod(0o755)
                     self.logger.info(
                         "Updated %s from bundled image %s -> %s",
                         kind,
@@ -229,18 +228,19 @@ class YTDLPManager:
 
     def _bundled_candidates(self, kind: str) -> list[Path]:
         env_key = "YTMUSIC_FREE_YTDLP" if kind == "ytdlp" else "YTMUSIC_FREE_DENO"
+        binary = "yt-dlp" if kind == "ytdlp" else "deno"
         candidates: list[Path] = []
         if env_value := os.environ.get(env_key):
             candidates.append(Path(env_value))
         provider_dir = Path(__file__).resolve().parent
         candidates.extend(
             [
-                Path("/app/ytmusic_free/bin") / kind,
-                provider_dir / "bin" / kind,
-                Path("/app/venv/bin") / kind,
+                Path("/app/ytmusic_free/bin") / binary,
+                provider_dir / "bin" / binary,
+                Path("/app/venv/bin") / binary,
             ]
         )
-        if found := shutil.which(kind):
+        if found := shutil.which(binary):
             candidates.append(Path(found))
         if kind == "deno":
             if found := shutil.which("deno"):
@@ -250,10 +250,16 @@ class YTDLPManager:
     def _binary_version_sync(self, path: Path, kind: str) -> str | None:
         if not path.exists() or not os.access(path, os.X_OK):
             return None
-        cmd = [sys.executable, str(path), "--version"] if kind == "ytdlp" else [str(path), "--version"]
+        cmd = (
+            [sys.executable, str(path), "--version"]
+            if kind == "ytdlp"
+            else [str(path), "--version"]
+        )
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        except (OSError, subprocess.TimeoutExpired):
+            proc = subprocess.run(  # noqa: S603
+                cmd, capture_output=True, text=True, timeout=30, check=False
+            )
+        except OSError, subprocess.TimeoutExpired:
             return None
         if proc.returncode != 0:
             return None
@@ -274,8 +280,12 @@ class YTDLPManager:
         ytdlp = self.ytdlp_path
         if not ytdlp.exists():
             raise _PermanentYtdlpError("yt-dlp binary is missing from the container")
+        # Prefer M4A/AAC audio: its bitrate matches the best Opus stream and it is
+        # more widely supported by players (and avoids some WebM URLs that 403).
         format_selector = (
-            "bestaudio[ext=m4a]/bestaudio/best" if quality == "m4a" else "bestaudio/best"
+            "bestaudio[ext=m4a]/bestaudio/best"
+            if quality == "m4a"
+            else "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best"
         )
         cmd = [
             sys.executable or "python3",
@@ -296,7 +306,9 @@ class YTDLPManager:
             f"https://music.youtube.com/watch?v={video_id}",
         ]
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            proc = subprocess.run(  # noqa: S603
+                cmd, capture_output=True, text=True, timeout=120, check=False
+            )
         except subprocess.TimeoutExpired as err:
             raise _TransientYtdlpError("yt-dlp timed out after 120 seconds") from err
         except OSError as err:
@@ -325,7 +337,7 @@ class YTDLPManager:
         }
 
     def _raise_ytdlp_error(self, error_text: str) -> None:
-        low = error_text.lower()
+        low = error_text.lower().replace("\u2019", "'")
         summary = self._last_error_line(error_text)
         if any(
             marker in low
@@ -337,7 +349,6 @@ class YTDLPManager:
                 "sign in to confirm",
                 "not a bot",
                 "confirm you're not a bot",
-                "confirm you’re not a bot",
             )
         ):
             raise _RateLimitYtdlpError(
@@ -394,7 +405,7 @@ class YTDLPManager:
         if expire_values := parsed.get("expire"):
             try:
                 expires_at = float(expire_values[0]) - 60
-            except (ValueError, IndexError):
+            except ValueError, IndexError:
                 expires_at = None
         if expires_at is None:
             expires_at = time.time() + 30 * 60
@@ -402,32 +413,46 @@ class YTDLPManager:
 
     def _updates_due_sync(self, force: bool) -> bool:
         now = time.time()
-        ytdlp_due = force or not self._ytdlp_stamp.exists() or (
-            now - self._ytdlp_stamp.stat().st_mtime > YTDLP_UPDATE_INTERVAL
+        ytdlp_due = (
+            force
+            or not self._ytdlp_stamp.exists()
+            or (now - self._ytdlp_stamp.stat().st_mtime > YTDLP_UPDATE_INTERVAL)
         )
-        deno_due = force or not self._deno_stamp.exists() or (
-            now - self._deno_stamp.stat().st_mtime > DENO_UPDATE_INTERVAL
+        deno_due = (
+            force
+            or not self._deno_stamp.exists()
+            or (now - self._deno_stamp.stat().st_mtime > DENO_UPDATE_INTERVAL)
         )
         return ytdlp_due or deno_due
 
     def _update_sync(self, force: bool) -> None:
         now = time.time()
-        if force or not self._ytdlp_stamp.exists() or (
-            now - self._ytdlp_stamp.stat().st_mtime > YTDLP_UPDATE_INTERVAL
+        if (
+            force
+            or not self._ytdlp_stamp.exists()
+            or (now - self._ytdlp_stamp.stat().st_mtime > YTDLP_UPDATE_INTERVAL)
         ):
             try:
                 message = self._update_ytdlp_sync()
-                self._ytdlp_version = self._binary_version_sync(self.ytdlp_path, "ytdlp") or self._ytdlp_version
+                self._ytdlp_version = (
+                    self._binary_version_sync(self.ytdlp_path, "ytdlp") or self._ytdlp_version
+                )
                 self._ytdlp_stamp.touch()
                 self.logger.info("yt-dlp update: %s", message)
             except Exception as err:  # noqa: BLE001
-                self.logger.warning("yt-dlp update failed, keeping %s: %s", self._ytdlp_version, err)
-        if force or not self._deno_stamp.exists() or (
-            now - self._deno_stamp.stat().st_mtime > DENO_UPDATE_INTERVAL
+                self.logger.warning(
+                    "yt-dlp update failed, keeping %s: %s", self._ytdlp_version, err
+                )
+        if (
+            force
+            or not self._deno_stamp.exists()
+            or (now - self._deno_stamp.stat().st_mtime > DENO_UPDATE_INTERVAL)
         ):
             try:
                 message = self._update_deno_sync()
-                self._deno_version = self._binary_version_sync(self.deno_path, "deno") or self._deno_version
+                self._deno_version = (
+                    self._binary_version_sync(self.deno_path, "deno") or self._deno_version
+                )
                 self._deno_stamp.touch()
                 self.logger.info("Deno update: %s", message)
             except Exception as err:  # noqa: BLE001
@@ -439,7 +464,7 @@ class YTDLPManager:
         old_version = self._binary_version_sync(self.ytdlp_path, "ytdlp") or "unknown"
         tmp = self.bin_dir / ".yt-dlp.new"
         self._download_sync(YTDLP_RELEASE_URL, tmp)
-        os.chmod(tmp, 0o755)
+        tmp.chmod(0o755)
         new_version = self._binary_version_sync(tmp, "ytdlp")
         if not new_version:
             tmp.unlink(missing_ok=True)
@@ -449,7 +474,7 @@ class YTDLPManager:
             return f"already up to date ({old_version})"
         backup = self.ytdlp_path.with_suffix(".bak")
         shutil.copy2(self.ytdlp_path, backup)
-        os.replace(tmp, self.ytdlp_path)
+        tmp.replace(self.ytdlp_path)
         if not self._binary_version_sync(self.ytdlp_path, "ytdlp"):
             shutil.copy2(backup, self.ytdlp_path)
             raise RuntimeError("new yt-dlp failed after swap; restored backup")
@@ -466,10 +491,13 @@ class YTDLPManager:
         tmp = self.bin_dir / ".deno.new"
         try:
             self._download_sync(DENO_RELEASE_URL.format(target=target), tmp_zip)
-            with zipfile.ZipFile(tmp_zip) as archive:
-                with archive.open("deno") as src, open(tmp, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
-            os.chmod(tmp, 0o755)
+            with (
+                zipfile.ZipFile(tmp_zip) as archive,
+                archive.open("deno") as src,
+                open(tmp, "wb") as dst,
+            ):
+                shutil.copyfileobj(src, dst)
+            tmp.chmod(0o755)
             new_version = self._binary_version_sync(tmp, "deno")
             if not new_version:
                 raise RuntimeError("downloaded Deno failed validation")
@@ -477,7 +505,7 @@ class YTDLPManager:
                 return f"already up to date ({old_version})"
             backup = self.deno_path.with_suffix(".bak")
             shutil.copy2(self.deno_path, backup)
-            os.replace(tmp, self.deno_path)
+            tmp.replace(self.deno_path)
             if not self._binary_version_sync(self.deno_path, "deno"):
                 shutil.copy2(backup, self.deno_path)
                 raise RuntimeError("new Deno failed after swap; restored backup")
@@ -488,8 +516,15 @@ class YTDLPManager:
 
     @staticmethod
     def _download_sync(url: str, dest: Path) -> None:
-        request = urllib.request.Request(url, headers={"User-Agent": DOWNLOAD_USER_AGENT})
-        with urllib.request.urlopen(request, timeout=60) as response, open(dest, "wb") as handle:
+        if not url.startswith("https://"):
+            raise ValueError("only https downloads are allowed")
+        request = urllib.request.Request(  # noqa: S310
+            url, headers={"User-Agent": DOWNLOAD_USER_AGENT}
+        )
+        with (
+            urllib.request.urlopen(request, timeout=60) as response,  # noqa: S310
+            open(dest, "wb") as handle,
+        ):
             total = 0
             while chunk := response.read(65536):
                 total += len(chunk)

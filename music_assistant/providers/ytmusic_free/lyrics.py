@@ -1,4 +1,5 @@
-"""Multi-source lyrics lookup with strict matching and an on-disk cache.
+"""
+Multi-source lyrics lookup with strict matching and an on-disk cache.
 
 Fallback order:
 1. LRCLIB (title/artist/album/duration matched, synced first)
@@ -13,7 +14,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -29,7 +29,9 @@ from .helpers import get_ytm_lyrics, normalize_text, short_title
 LRCLIB_URL = "https://lrclib.net/api/search"
 SIMPMUSIC_URL = "https://api-lyrics.simpmusic.org/v1"
 BETTER_LYRICS_URL = "https://lyrics-api.boidu.dev/getLyrics"
-USER_AGENT = "ytmusic_free/1.0 (Music Assistant provider; https://github.com/GoboVR/music-assistant-server)"
+USER_AGENT = (
+    "ytmusic_free/1.0 (Music Assistant provider; https://github.com/GoboVR/music-assistant-server)"
+)
 
 LRC_TIME = re.compile(r"\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]")
 LRC_WORD = re.compile(r"<\d{1,3}:\d{2}(?:\.\d{1,3})?>")
@@ -117,7 +119,7 @@ def _duration_ok(want: int, got: Any, tolerance: int = 5) -> bool:
         return True
     try:
         got_seconds = float(got)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return False
     return abs(got_seconds - want) <= tolerance
 
@@ -273,7 +275,7 @@ class LyricsCache:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return {}
 
     def _save_sync(self) -> None:
@@ -281,7 +283,7 @@ class LyricsCache:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self._entries, separators=(",", ":")), encoding="utf-8")
-            os.replace(tmp, self._path)
+            tmp.replace(self._path)
         except OSError:
             pass
 
@@ -400,7 +402,7 @@ class LyricsService:
         return _build_result(best.get("syncedLyrics"), best.get("plainLyrics"), "LRCLIB")
 
     async def _from_simpmusic(
-        self, video_id: str, title: str, artist: str, duration: int
+        self, video_id: str, title: str, artist: str, album: str, duration: int
     ) -> LyricsResult | None:
         if not video_id:
             return None
@@ -425,7 +427,9 @@ class LyricsService:
                 continue
             if not _duration_ok(duration, item.get("durationSeconds"), tolerance=8):
                 continue
-            if not (item.get("syncedLyrics") or item.get("richSyncLyrics") or item.get("plainLyric")):
+            if not (
+                item.get("syncedLyrics") or item.get("richSyncLyrics") or item.get("plainLyric")
+            ):
                 continue
             matches.append(item)
         if not matches:

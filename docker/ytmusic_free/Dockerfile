@@ -43,14 +43,23 @@ RUN set -eu; \
     /app/venv/bin/python3 -c "import ytmusicapi; print('ytmusicapi', ytmusicapi.__version__)"
 
 # Install the ytmusic_free provider into the installed Music Assistant package.
+# Also overlay the small core changes that let pasted YouTube Music links resolve
+# to the anonymous ytmusic_free provider (same 2.11.0 code base as the base image).
 COPY music_assistant/providers/ytmusic_free /app/ytmusic_free/provider
+COPY music_assistant/constants.py /app/ytmusic_free/core/constants.py
+COPY music_assistant/helpers/uri.py /app/ytmusic_free/core/uri.py
+COPY music_assistant/controllers/music/controller.py /app/ytmusic_free/core/controller.py
 
 RUN set -eu; \
     MA_PKG="$(/app/venv/bin/python3 -c 'import music_assistant, os; print(os.path.dirname(music_assistant.__file__))')"; \
     rm -rf "$MA_PKG/providers/ytmusic_free"; \
     cp -r /app/ytmusic_free/provider "$MA_PKG/providers/ytmusic_free"; \
-    rm -rf /app/ytmusic_free/provider; \
-    chmod -R a+rX /app/ytmusic_free "$MA_PKG/providers/ytmusic_free"; \
+    cp /app/ytmusic_free/core/constants.py "$MA_PKG/constants.py"; \
+    cp /app/ytmusic_free/core/uri.py "$MA_PKG/helpers/uri.py"; \
+    cp /app/ytmusic_free/core/controller.py "$MA_PKG/controllers/music/controller.py"; \
+    rm -rf /app/ytmusic_free/provider /app/ytmusic_free/core; \
+    chmod -R a+rX /app/ytmusic_free "$MA_PKG/providers/ytmusic_free" "$MA_PKG/constants.py" "$MA_PKG/helpers/uri.py" "$MA_PKG/controllers/music/controller.py"; \
+    /app/venv/bin/python3 -m py_compile "$MA_PKG/constants.py" "$MA_PKG/helpers/uri.py" "$MA_PKG/controllers/music/controller.py" "$MA_PKG/providers/ytmusic_free/__init__.py"; \
     /app/venv/bin/python3 -c "import music_assistant.providers.ytmusic_free as p; print('provider import ok', p.SUPPORTED_FEATURES)"
 
 # Provider metadata markers

@@ -82,7 +82,7 @@ def valid_id(provider: str, media_type: MediaType, item_id: str) -> bool:
     if provider in _NUMERIC_ID_PROVIDERS and media_type in _CANONICAL_URL_TYPES:
         return item_id.isdigit()
     if provider == "ytmusic" and media_type == MediaType.ALBUM:
-        return item_id.startswith("MPRE")
+        return item_id.startswith(("MPRE", "OLAK5uy_"))
     return True
 
 

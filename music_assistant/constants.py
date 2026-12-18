@@ -432,7 +432,7 @@ PROVIDER_LOAD_CONCURRENCY = 8
 # the error code recorded for a provider load that failed with an error that is not a
 # MusicAssistantError, which is a bug rather than a handled condition
 UNHANDLED_PROVIDER_ERROR_CODE: Final = 999
-PROVIDERS_WITH_SHAREABLE_URLS = ("spotify", "qobuz", "apple_music", "deezer")
+PROVIDERS_WITH_SHAREABLE_URLS = ("spotify", "qobuz", "apple_music", "deezer", "ytmusic")
 # the provider of an item known only by an external id, which is looked up on the music
 # providers when it is opened or played; its item id is built by external_item_id()
 EXTERNAL_ID_PROVIDER: Final[str] = "external"

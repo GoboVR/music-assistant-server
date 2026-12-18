@@ -1,4 +1,5 @@
-"""YT Music Free provider for Music Assistant.
+"""
+YT Music Free provider for Music Assistant.
 
 Anonymous YouTube Music streaming (search, artists, albums, public playlists,
 radio/endless mix and lyrics) with no account, cookie or separate PO token server.
@@ -9,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import gettext
+import re
 import time
 from collections import Counter
+from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -89,6 +92,71 @@ def _artist_is_resolvable(artist_obj: dict[str, Any]) -> bool:
     )
 
 
+YOUTUBE_HOSTS = {
+    "music.youtube.com",
+    "www.youtube.com",
+    "youtube.com",
+    "m.youtube.com",
+    "youtu.be",
+}
+VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def _parse_direct_reference(value: str) -> tuple[MediaType, str] | None:
+    """Return (media type, item id) for a public YouTube Music URL or raw id."""
+    raw = value.strip()
+    if not raw or len(raw) > 2048:
+        return None
+    if raw.startswith(("http://", "https://")):
+        parsed = urlparse(raw)
+        host = parsed.netloc.lower().split(":")[0]
+        if host not in YOUTUBE_HOSTS:
+            return None
+        query = parse_qs(parsed.query)
+        segments = [segment for segment in parsed.path.split("/") if segment]
+        result: tuple[MediaType, str] | None = None
+        if list_values := query.get("list"):
+            playlist_id = list_values[0]
+            if playlist_id:
+                media_type = (
+                    MediaType.ALBUM if playlist_id.startswith("OLAK5uy_") else MediaType.PLAYLIST
+                )
+                result = (media_type, playlist_id)
+        elif video_values := query.get("v"):
+            if video_values[0]:
+                result = (MediaType.TRACK, video_values[0])
+        elif host == "youtu.be" and segments and VIDEO_ID_PATTERN.match(segments[0]):
+            result = (MediaType.TRACK, segments[0])
+        elif segments:
+            first = segments[0]
+            if first == "channel" and len(segments) > 1:
+                result = (MediaType.ARTIST, segments[1])
+            elif first == "browse" and len(segments) > 1:
+                browse_id = segments[1]
+                media_type = MediaType.ARTIST if browse_id.startswith("UC") else MediaType.ALBUM
+                result = (media_type, browse_id)
+            elif first in ("watch", "shorts", "embed") and len(segments) > 1:
+                result = (MediaType.TRACK, segments[1])
+            elif first == "playlist" and len(segments) > 1:
+                playlist_id = segments[1]
+                media_type = (
+                    MediaType.ALBUM if playlist_id.startswith("OLAK5uy_") else MediaType.PLAYLIST
+                )
+                result = (media_type, playlist_id)
+        return result
+    if any(ch.isspace() for ch in raw) or "/" in raw:
+        return None
+    if raw.startswith(("MPRE", "OLAK5uy_")):
+        return (MediaType.ALBUM, raw)
+    if raw.startswith(("PL", "RD", "VL")):
+        return (MediaType.PLAYLIST, raw)
+    if raw.startswith("UC") and len(raw) > 20:
+        return (MediaType.ARTIST, raw)
+    if VIDEO_ID_PATTERN.match(raw):
+        return (MediaType.TRACK, raw)
+    return None
+
+
 async def setup(
     mass: MusicAssistant, manifest: ProviderManifest, config: ProviderConfig
 ) -> ProviderInstanceType:
@@ -159,16 +227,16 @@ class YtMusicFreeProvider(MusicProvider):
         """Cancel background update task when the provider unloads."""
         if self._update_task and not self._update_task.done():
             self._update_task.cancel()
-            try:
+            with suppress(asyncio.CancelledError):
                 await self._update_task
-            except asyncio.CancelledError:
-                pass
 
     @use_cache(3600 * 24, category=CACHE_CATEGORY_SEARCH_RESULTS)
     async def search(
         self, search_query: str, media_types: list[MediaType], limit: int = 5
     ) -> SearchResults:
         """Search YouTube Music anonymously for tracks, albums, artists and playlists."""
+        if direct := await self._search_direct_reference(search_query, media_types):
+            return direct
         parsed_results = SearchResults()
         ytm_filter: ytm.YTMSearchFilter | None = None
         if len(media_types) == 1:
@@ -183,9 +251,7 @@ class YtMusicFreeProvider(MusicProvider):
             elif media_types[0] == MediaType.RADIO:
                 return parsed_results
 
-        results = await ytm.search(
-            query=search_query, ytm_filter=ytm_filter, limit=limit, language=self.language
-        )
+        results = await ytm.search(query=search_query, ytm_filter=ytm_filter, limit=limit)
         items: list[MediaItemType] = []
         for result in results:
             try:
@@ -273,9 +339,7 @@ class YtMusicFreeProvider(MusicProvider):
             ),
             return_exceptions=True,
         )
-        hydrated_by_key = dict(
-            zip((key for key, _section in to_hydrate), hydrated, strict=True)
-        )
+        hydrated_by_key = dict(zip((key for key, _section in to_hydrate), hydrated, strict=True))
         seen: set[str] = set()
         albums: list[Album] = []
         for key, section in sections:
@@ -297,7 +361,10 @@ class YtMusicFreeProvider(MusicProvider):
                 seen.add(browse_id)
                 if not album_obj.get("artists"):
                     album_obj["artists"] = [
-                        {"id": artist_obj.get("channelId", artist_id), "name": artist_obj.get("name", "")}
+                        {
+                            "id": artist_obj.get("channelId", artist_id),
+                            "name": artist_obj.get("name", ""),
+                        }
                     ]
                 try:
                     albums.append(self._parse_album(album_obj, str(browse_id)))
@@ -319,9 +386,7 @@ class YtMusicFreeProvider(MusicProvider):
             except Exception as err:  # noqa: BLE001 - fall back to search
                 self.logger.debug("Artist top tracks playlist failed for %s: %s", artist_id, err)
         artist_name = str(artist_obj.get("name") or "")
-        results = await ytm.search(
-            query=f"{artist_name} top songs", ytm_filter="songs", limit=25, language=self.language
-        )
+        results = await ytm.search(query=f"{artist_name} top songs", ytm_filter="songs", limit=25)
         tracks = []
         for result in results:
             try:
@@ -334,9 +399,7 @@ class YtMusicFreeProvider(MusicProvider):
     async def get_playlist(self, prov_playlist_id: str) -> Playlist:
         """Get public playlist details by id or URL."""
         playlist_id = self._normalize_id(prov_playlist_id)
-        playlist_obj = await ytm.get_playlist(
-            playlist_id, language=self.language, limit=None
-        )
+        playlist_obj = await ytm.get_playlist(playlist_id, language=self.language, limit=None)
         playlist = self._parse_playlist(playlist_obj)
         await self._apply_artwork(playlist)
         return playlist
@@ -347,9 +410,7 @@ class YtMusicFreeProvider(MusicProvider):
         if page > 0:
             return []
         playlist_id = self._normalize_id(prov_playlist_id)
-        playlist_obj = await ytm.get_playlist(
-            playlist_id, language=self.language, limit=None
-        )
+        playlist_obj = await ytm.get_playlist(playlist_id, language=self.language, limit=None)
         result: list[Track] = []
         for index, track_obj in enumerate(playlist_obj.get("tracks") or [], 1):
             if not track_obj.get("isAvailable", True):
@@ -362,7 +423,7 @@ class YtMusicFreeProvider(MusicProvider):
                     continue
                 try:
                     track = await self.get_track(str(video_id))
-                except (MediaNotFoundError, InvalidDataError):
+                except MediaNotFoundError, InvalidDataError:
                     continue
             track.position = index
             result.append(track)
@@ -437,28 +498,25 @@ class YtMusicFreeProvider(MusicProvider):
         expiration = DEFAULT_STREAM_URL_EXPIRATION
         if parsed := parse_qs(urlparse(url).query):
             if expire_ts := parsed.get("expire", [None])[0]:
-                try:
+                with suppress(ValueError):
                     expiration = max(60, int(expire_ts) - int(time.time()))
-                except ValueError:
-                    pass
         audio_format = AudioFormat(
             content_type=self._content_type_for_ext(str(stream.get("ext") or "m4a"))
         )
         if channels := stream.get("audio_channels"):
-            try:
+            with suppress(TypeError, ValueError):
                 audio_format.channels = int(channels)
-            except (TypeError, ValueError):
-                pass
         if asr := stream.get("asr"):
-            try:
+            with suppress(TypeError, ValueError):
                 audio_format.sample_rate = int(asr)
-            except (TypeError, ValueError):
-                pass
         if abr := stream.get("abr"):
-            try:
-                audio_format.bit_rate = int(round(float(abr)))
-            except (TypeError, ValueError):
-                pass
+            with suppress(TypeError, ValueError):
+                audio_format.bit_rate = round(float(abr))
+        http_headers = stream.get("http_headers") or {}
+        extra_input_args: list[str] = []
+        if isinstance(http_headers, dict) and (user_agent := http_headers.get("User-Agent")):
+            # Use the same User-Agent yt-dlp used to obtain the URL.
+            extra_input_args = ["-user_agent", str(user_agent)]
         return StreamDetails(
             provider=self.instance_id,
             item_id=video_id,
@@ -469,9 +527,45 @@ class YtMusicFreeProvider(MusicProvider):
             can_seek=True,
             allow_seek=True,
             expiration=expiration,
+            extra_input_args=extra_input_args,
             # YouTube throttles delivery to about playback rate, so treat it as realtime.
             is_realtime=True,
         )
+
+    async def _search_direct_reference(
+        self, search_query: str, media_types: list[MediaType]
+    ) -> SearchResults | None:
+        """Resolve a public YouTube Music URL or raw id pasted into search."""
+        reference = _parse_direct_reference(search_query)
+        if reference is None:
+            return None
+        media_type, item_id = reference
+        if media_type not in media_types:
+            return SearchResults()
+        try:
+            if media_type == MediaType.ALBUM:
+                item: MediaItemType = await self.get_album(item_id)
+            elif media_type == MediaType.PLAYLIST:
+                item = await self.get_playlist(item_id)
+            elif media_type == MediaType.ARTIST:
+                item = await self.get_artist(item_id)
+            else:
+                item = await self.get_track(item_id)
+        except Exception as err:  # noqa: BLE001 - an invalid pasted link must not fail search
+            self.logger.debug(
+                "Could not resolve direct YouTube reference %s: %s", search_query, err
+            )
+            return SearchResults()
+        results = SearchResults()
+        if isinstance(item, Album):
+            results.albums = [item]
+        elif isinstance(item, Playlist):
+            results.playlists = [item]
+        elif isinstance(item, Artist):
+            results.artists = [item]
+        elif isinstance(item, Track):
+            results.tracks = [item]
+        return results
 
     async def _get_album_obj(self, album_id: str) -> dict[str, Any]:
         try:
@@ -480,9 +574,7 @@ class YtMusicFreeProvider(MusicProvider):
             # An album shared as a playlist URL (OLAK5uy_...) is not an MPREb_ id.
             if not album_id.startswith(("OLAK5uy_", "PL")):
                 raise
-            playlist_obj = await ytm.get_playlist(
-                album_id, language=self.language, limit=None
-            )
+            playlist_obj = await ytm.get_playlist(album_id, language=self.language, limit=None)
             return {
                 "id": album_id,
                 "title": playlist_obj.get("title", ""),
@@ -505,7 +597,7 @@ class YtMusicFreeProvider(MusicProvider):
             title=title,
             artist=artist,
             album=album,
-            duration=track.duration or 0,
+            duration=int(track.duration or 0),
         )
         if result:
             track.metadata.lyrics = result.plain
@@ -637,6 +729,8 @@ class YtMusicFreeProvider(MusicProvider):
 
     def _parse_playlist(self, playlist_obj: dict[str, Any]) -> Playlist:
         raw_id = str(playlist_obj.get("id") or playlist_obj.get("playlistId") or "")
+        if raw_id.startswith("VL") and raw_id[2:].startswith(("PL", "RD", "OLAK5uy_")):
+            raw_id = raw_id[2:]
         if not raw_id:
             msg = "Playlist ID is required but not found"
             raise InvalidDataError(msg)
@@ -732,17 +826,12 @@ class YtMusicFreeProvider(MusicProvider):
             if not url:
                 continue
             base, sep, suffix = url.partition("=")
-            if sep and suffix[:1] in ("w", "s", "h"):
-                high_url = f"{base}=w1200-h1200-p"
-            else:
-                high_url = url
+            high_url = f"{base}=w1200-h1200-p" if sep and suffix[:1] in ("w", "s", "h") else url
             width = int(image.get("width") or 0)
             height = int(image.get("height") or 0)
             ratio = (width / height) if width and height else 0
             image_type = (
-                ImageType.LANDSCAPE
-                if "maxresdefault" in url or ratio > 2.0
-                else ImageType.THUMB
+                ImageType.LANDSCAPE if "maxresdefault" in url or ratio > 2.0 else ImageType.THUMB
             )
             if high_url in seen:
                 continue
@@ -787,6 +876,8 @@ class YtMusicFreeProvider(MusicProvider):
         raw = str(value).strip()
         if not raw:
             return raw
+        if raw.startswith("VL") and raw[2:].startswith(("PL", "RD", "OLAK5uy_")):
+            return raw[2:]
         if raw.startswith(("http://", "https://")):
             parsed = urlparse(raw)
             query = parse_qs(parsed.query)
@@ -801,13 +892,10 @@ class YtMusicFreeProvider(MusicProvider):
 
     async def _update_loop(self) -> None:
         """Check weekly for safe yt-dlp/Deno updates in the background."""
-        try:
-            await asyncio.sleep(300)
-            while not self.unloading:
-                await self._ytdlp.update_safely()
-                await asyncio.sleep(6 * 3600)
-        except asyncio.CancelledError:
-            raise
+        await asyncio.sleep(300)
+        while not self.unloading:
+            await self._ytdlp.update_safely()
+            await asyncio.sleep(6 * 3600)
 
     @staticmethod
     def _content_type_for_ext(ext: str) -> ContentType:
