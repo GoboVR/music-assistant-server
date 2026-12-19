@@ -128,7 +128,10 @@ Results are cached on disk in `<data>/ytmusic_free/` (found results for 30 days,
 ## Streams, retries and limits
 
 - Stream lookup runs `yt-dlp -j` as a subprocess with Deno as the JavaScript runtime,
-  with a 20 s socket timeout and a 120 s overall timeout.
+  with a 20 s socket timeout and a 120 s overall timeout. It asks for the `visionos`
+  player client first (working M4A audio URLs), with `web_embedded` and `tv_simply`
+  as fallbacks; yt-dlp's default `tv_samsung` client returns URLs that YouTube
+  rejects with HTTP 403.
 - Default selector: `bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best` (M4A/AAC
   preferred, then WebM/Opus, then anything best); with the M4A setting:
   `bestaudio[ext=m4a]/bestaudio/best`.

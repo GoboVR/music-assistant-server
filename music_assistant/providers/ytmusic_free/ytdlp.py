@@ -298,23 +298,43 @@ class YTDLPManager:
         ]
         if self.deno_path.exists():
             cmd += ["--js-runtimes", f"deno:{self.deno_path}"]
-        cmd += [
-            "-j",
-            "-f",
-            format_selector,
-            "--",
-            f"https://music.youtube.com/watch?v={video_id}",
-        ]
-        try:
-            proc = subprocess.run(  # noqa: S603
-                cmd, capture_output=True, text=True, timeout=120, check=False
-            )
-        except subprocess.TimeoutExpired as err:
-            raise _TransientYtdlpError("yt-dlp timed out after 120 seconds") from err
-        except OSError as err:
-            raise _PermanentYtdlpError(f"Could not start yt-dlp: {err}") from err
-        if proc.returncode != 0:
+        # yt-dlp's default clients include tv_samsung, whose TVHTML5 URLs YouTube
+        # rejects with HTTP 403 when fetched.  visionos returns working 128 kbps
+        # M4A URLs; the fallback list adds web_embedded and tv_simply (lower
+        # quality) only when visionos cannot resolve the video.
+        player_clients = (
+            "visionos",
+            "visionos,web_embedded,tv_simply",
+        )
+        proc: subprocess.CompletedProcess[str] | None = None
+        error_text = ""
+        for index, player_client in enumerate(player_clients):
+            run_cmd = [
+                *cmd,
+                "--extractor-args",
+                f"youtube:player_client={player_client}",
+                "-j",
+                "-f",
+                format_selector,
+                "--",
+                f"https://music.youtube.com/watch?v={video_id}",
+            ]
+            try:
+                proc = subprocess.run(  # noqa: S603
+                    run_cmd, capture_output=True, text=True, timeout=120, check=False
+                )
+            except subprocess.TimeoutExpired as err:
+                raise _TransientYtdlpError("yt-dlp timed out after 120 seconds") from err
+            except OSError as err:
+                raise _PermanentYtdlpError(f"Could not start yt-dlp: {err}") from err
+            if proc.returncode == 0:
+                break
             error_text = (proc.stderr or proc.stdout or "").strip()
+            # Do not retry with other clients when YouTube rate-limited us.
+            if index == 0 and not self._is_rate_limit_text(error_text):
+                continue
+            self._raise_ytdlp_error(error_text)
+        if proc is None or proc.returncode != 0:
             self._raise_ytdlp_error(error_text)
         try:
             info = json.loads(proc.stdout)
@@ -336,10 +356,10 @@ class YTDLPManager:
             "http_headers": info.get("http_headers") or {},
         }
 
-    def _raise_ytdlp_error(self, error_text: str) -> None:
+    @staticmethod
+    def _is_rate_limit_text(error_text: str) -> bool:
         low = error_text.lower().replace("\u2019", "'")
-        summary = self._last_error_line(error_text)
-        if any(
+        return any(
             marker in low
             for marker in (
                 "http error 429",
@@ -350,7 +370,12 @@ class YTDLPManager:
                 "not a bot",
                 "confirm you're not a bot",
             )
-        ):
+        )
+
+    def _raise_ytdlp_error(self, error_text: str) -> None:
+        low = error_text.lower().replace("\u2019", "'")
+        summary = self._last_error_line(error_text)
+        if self._is_rate_limit_text(error_text):
             raise _RateLimitYtdlpError(
                 f"YouTube blocked or rate-limited the request ({summary or 'bot check'})"
             )
