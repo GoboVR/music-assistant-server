@@ -20,6 +20,9 @@ metadata use anonymous public YouTube Music pages through `ytmusicapi`.
 - Best available audio quality, chosen from the anonymous YouTube streams that yt-dlp
   can extract (about 128 kbps M4A/AAC or Opus/WebM). M4A/AAC is preferred by default
   because its bitrate is equal to the best Opus stream and it has wider player support.
+- SponsorBlock support: non-music parts of music videos (spoken intro, skits, silence)
+  are cut out of playback. Public SponsorBlock data for the `music_offtopic` category is
+  fetched anonymously and cached in memory for 12 hours.
 - Metadata and cover art from YouTube Music thumbnails (upgraded to a high resolution
   when possible) with an iTunes artwork fallback.
 - Synced (LRC) and plain lyrics with automatic multi-source fallback and an on-disk
@@ -102,6 +105,7 @@ There are no required setup fields. Adding the provider finishes immediately.
 | Key | Default | Description |
 | --- | --- | --- |
 | `lyrics_enabled` | on | Fetch synced/plain lyrics and attach them to tracks. |
+| `sponsorblock_enabled` | on | Cut non-music parts (`music_offtopic`) out of tracks with SponsorBlock data. |
 | `stream_quality` | `best` | `best` picks the highest-bitrate audio, preferring M4A/AAC; `m4a` starts with M4A/AAC. |
 | `auto_update_ytdlp` | on | Advanced. Check weekly for a new yt-dlp release and update safely in the background. |
 
@@ -143,6 +147,12 @@ Results are cached on disk in `<data>/ytmusic_free/` (found results for 30 days,
   Music Assistant.
 - `StreamDetails.is_realtime` is set because YouTube throttles delivery to roughly
   playback rate.
+- SponsorBlock: when a video has `music_offtopic` skip segments, the provider returns a
+  custom stream instead of the direct URL. A small ffmpeg filter graph keeps the music
+  ranges, drops the rest, and outputs 16-bit PCM (44.1 kHz stereo) for Music Assistant.
+  Seeking uses the trimmed duration. SponsorBlock failures or timeouts are ignored, so
+  the track still plays normally. Synced lyrics keep their original timestamps, so they
+  may be offset by the cut intro.
 
 ## Updating yt-dlp and Deno
 

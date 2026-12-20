@@ -13,6 +13,7 @@ import gettext
 import re
 import time
 from collections import Counter
+from collections.abc import AsyncGenerator
 from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
@@ -30,7 +31,11 @@ from music_assistant_models.enums import (
     ProviderFeature,
     StreamType,
 )
-from music_assistant_models.errors import InvalidDataError, MediaNotFoundError
+from music_assistant_models.errors import (
+    InvalidDataError,
+    MediaNotFoundError,
+    UnplayableMediaError,
+)
 from music_assistant_models.media_items import (
     Album,
     Artist,
@@ -54,6 +59,8 @@ from music_assistant.models.music_provider import MusicProvider
 
 from . import helpers as ytm
 from .lyrics import LyricsCache, LyricsService
+from .sponsorblock import SponsorBlockService, build_filter_graph, compute_kept_ranges
+from .sponsorblock import remaining_ranges as remaining_kept_ranges
 from .ytdlp import YTDLPManager
 
 if TYPE_CHECKING:
@@ -64,6 +71,7 @@ if TYPE_CHECKING:
     from music_assistant.models import ProviderInstanceType
 
 CONF_LYRICS_ENABLED = "lyrics_enabled"
+CONF_SPONSORBLOCK_ENABLED = "sponsorblock_enabled"
 CONF_AUTO_UPDATE_YTDLP = "auto_update_ytdlp"
 CONF_STREAM_QUALITY = "stream_quality"
 STREAM_QUALITY_BEST = "best"
@@ -184,6 +192,11 @@ class YtMusicFreeProvider(MusicProvider):
                 default_value=True,
             ),
             ConfigEntry(
+                key=CONF_SPONSORBLOCK_ENABLED,
+                type=ConfigEntryType.BOOLEAN,
+                default_value=True,
+            ),
+            ConfigEntry(
                 key=CONF_STREAM_QUALITY,
                 type=ConfigEntryType.STRING,
                 options=[
@@ -211,6 +224,7 @@ class YtMusicFreeProvider(MusicProvider):
                 self.language = lang_code
                 break
         self._lyrics_enabled = bool(self.config.get_value(CONF_LYRICS_ENABLED))
+        self._sponsorblock_enabled = bool(self.config.get_value(CONF_SPONSORBLOCK_ENABLED, True))
         self._auto_update = bool(self.config.get_value(CONF_AUTO_UPDATE_YTDLP))
         storage_dir = Path(self.mass.storage_path) / "ytmusic_free"
         self._lyrics_cache = LyricsCache(storage_dir)
@@ -218,6 +232,7 @@ class YtMusicFreeProvider(MusicProvider):
         self._lyrics_service = LyricsService(
             self.mass.http_session, self._lyrics_cache, self.logger
         )
+        self._sponsorblock = SponsorBlockService(self.mass.http_session, self.logger)
         self._ytdlp = YTDLPManager(storage_dir, self.logger)
         await self._ytdlp.setup()
         if self._auto_update:
@@ -490,10 +505,21 @@ class YtMusicFreeProvider(MusicProvider):
         return artists
 
     async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:
-        """Resolve a playable audio stream URL through yt-dlp and Deno."""
+        """Resolve a playable audio stream URL and cut SponsorBlock non-music parts."""
         video_id = self._normalize_id(item_id)
         quality = str(self.config.get_value(CONF_STREAM_QUALITY) or STREAM_QUALITY_BEST)
-        stream = await self._ytdlp.resolve(video_id, quality)
+        segments_task: asyncio.Task[list[tuple[float, float]]] | None = None
+        if self._sponsorblock_enabled:
+            segments_task = asyncio.create_task(self._sponsorblock.get_segments(video_id))
+        try:
+            stream = await self._ytdlp.resolve(video_id, quality)
+        except BaseException:
+            if segments_task is not None:
+                segments_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await segments_task
+            raise
+        segments = await segments_task if segments_task is not None else []
         url = str(stream["url"])
         expiration = DEFAULT_STREAM_URL_EXPIRATION
         if parsed := parse_qs(urlparse(url).query):
@@ -513,10 +539,50 @@ class YtMusicFreeProvider(MusicProvider):
             with suppress(TypeError, ValueError):
                 audio_format.bit_rate = round(float(abr))
         http_headers = stream.get("http_headers") or {}
+        user_agent = ""
+        if isinstance(http_headers, dict) and (ua := http_headers.get("User-Agent")):
+            user_agent = str(ua)
+        original_duration = 0.0
+        with suppress(TypeError, ValueError):
+            original_duration = float(stream.get("duration") or 0)
+        kept_ranges = compute_kept_ranges(segments, original_duration)
+        if kept_ranges is not None:
+            trimmed_duration = sum(end - start for start, end in kept_ranges)
+            removed = original_duration - trimmed_duration
+            self.logger.info(
+                "SponsorBlock: removing %.1fs of non-music from %s (%d segment(s))",
+                removed,
+                video_id,
+                len(segments),
+            )
+            return StreamDetails(
+                provider=self.instance_id,
+                item_id=video_id,
+                media_type=media_type,
+                audio_format=audio_format,
+                stream_type=StreamType.CUSTOM,
+                duration=trimmed_duration,
+                decoded_audio_format=AudioFormat(
+                    content_type=ContentType.PCM_S16LE,
+                    sample_rate=44100,
+                    channels=2,
+                    bit_depth=16,
+                ),
+                can_seek=True,
+                allow_seek=True,
+                expiration=expiration,
+                # YouTube throttles delivery to about playback rate, so treat it as realtime.
+                is_realtime=True,
+                data={
+                    "url": url,
+                    "user_agent": user_agent,
+                    "ranges": kept_ranges,
+                },
+            )
         extra_input_args: list[str] = []
-        if isinstance(http_headers, dict) and (user_agent := http_headers.get("User-Agent")):
+        if user_agent:
             # Use the same User-Agent yt-dlp used to obtain the URL.
-            extra_input_args = ["-user_agent", str(user_agent)]
+            extra_input_args = ["-user_agent", user_agent]
         return StreamDetails(
             provider=self.instance_id,
             item_id=video_id,
@@ -531,6 +597,105 @@ class YtMusicFreeProvider(MusicProvider):
             # YouTube throttles delivery to about playback rate, so treat it as realtime.
             is_realtime=True,
         )
+
+    async def get_audio_stream(
+        self, streamdetails: StreamDetails, seek_position: int = 0
+    ) -> AsyncGenerator[bytes]:
+        """Stream a track with SponsorBlock non-music ranges cut out."""
+        data = streamdetails.data if isinstance(streamdetails.data, dict) else {}
+        url = data.get("url")
+        ranges = data.get("ranges")
+        if (
+            streamdetails.provider != self.instance_id
+            or not isinstance(url, str)
+            or not isinstance(ranges, list)
+            or not ranges
+        ):
+            raise UnplayableMediaError("Missing SponsorBlock stream details")
+        start, remaining = remaining_kept_ranges(ranges, float(seek_position or 0))
+        if start is None or not remaining:
+            return
+        graph = build_filter_graph(remaining, start)
+        user_agent = str(data.get("user_agent") or "")
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostats",
+            "-nostdin",
+            "-reconnect",
+            "1",
+            "-reconnect_streamed",
+            "1",
+            "-reconnect_delay_max",
+            "5",
+        ]
+        if user_agent:
+            cmd += ["-user_agent", user_agent]
+        cmd += [
+            "-ss",
+            f"{start:.3f}",
+            "-i",
+            url,
+            "-filter_complex",
+            graph,
+            "-map",
+            "[out]",
+            "-vn",
+            "-dn",
+            "-sn",
+            "-ac",
+            "2",
+            "-ar",
+            "44100",
+            "-acodec",
+            "pcm_s16le",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as err:
+            raise UnplayableMediaError(f"Could not start ffmpeg for SponsorBlock: {err}") from err
+        assert proc.stdout is not None
+        assert proc.stderr is not None
+        stderr_task = asyncio.create_task(proc.stderr.read())
+        emitted = False
+        try:
+            while chunk := await proc.stdout.read(65536):
+                emitted = True
+                yield chunk
+            returncode = await proc.wait()
+            stderr = (await stderr_task).decode(errors="replace").strip()
+            if returncode != 0:
+                self.logger.warning(
+                    "SponsorBlock ffmpeg failed for %s (exit %s): %s",
+                    streamdetails.item_id,
+                    returncode,
+                    stderr[-300:],
+                )
+                if not emitted:
+                    raise UnplayableMediaError(f"SponsorBlock stream failed: {stderr[-200:]}")
+        finally:
+            if proc.returncode is None:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                with suppress(Exception):
+                    await proc.wait()
+            if not stderr_task.done():
+                stderr_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await stderr_task
+            elif not stderr_task.cancelled():
+                with suppress(Exception):
+                    stderr_task.result()
 
     async def _search_direct_reference(
         self, search_query: str, media_types: list[MediaType]

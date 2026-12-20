@@ -12,7 +12,8 @@
     "[Deno](https://deno.com)",
     "[LRCLIB](https://lrclib.net)",
     "[SimpMusic Lyrics](https://github.com/maxrave-dev/SimpMusic)",
-    "[Better Lyrics](https://better-lyrics.boidu.dev)"
+    "[Better Lyrics](https://better-lyrics.boidu.dev)",
+    "[SponsorBlock](https://sponsor.ajay.app)"
   ],
   "requirements": ["ytmusicapi==1.12.3"],
   "documentation": "https://github.com/GoboVR/music-assistant-server/blob/ytmusic-free/music_assistant/providers/ytmusic_free/README.md",

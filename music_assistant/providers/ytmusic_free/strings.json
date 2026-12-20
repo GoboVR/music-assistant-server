@@ -4,6 +4,10 @@
       "label": "Fetch lyrics",
       "description": "Fetch synced and plain lyrics from LRCLIB, SimpMusic, YouTube Music and Better Lyrics. Results are cached on disk."
     },
+    "sponsorblock_enabled": {
+      "label": "Skip non-music parts",
+      "description": "Use public SponsorBlock data to cut non-music parts (spoken intro, skits, silence) out of music videos during playback. Only the music_offtopic category is used."
+    },
     "auto_update_ytdlp": {
       "label": "Update yt-dlp automatically",
       "description": "Check weekly for a new yt-dlp release and update it safely in the background. The old binary is kept as a backup."
